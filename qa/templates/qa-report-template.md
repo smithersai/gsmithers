@@ -13,7 +13,7 @@
 | **Pages visited** | {COUNT} |
 | **Screenshots** | {COUNT} |
 | **Framework** | {DETECTED or "Unknown"} |
-| **Index** | [All QA runs](./index.md) |
+| **Index** | {Link to the QA run index if one exists, or omit this row} |
 
 ## Health Score: {SCORE}/100
 
