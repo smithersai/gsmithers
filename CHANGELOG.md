@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- A network error or timeout during a mockup check now warns and skips the check. A FAIL verdict still reports the design issues.
+
 ## [1.1.3.0] - 2026-04-19
 
 ### Changed

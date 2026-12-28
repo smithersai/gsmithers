@@ -20,6 +20,7 @@ export async function checkMockup(imagePath: string, brief: string): Promise<Che
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60_000);
+  let content: string;
 
   try {
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -72,19 +73,27 @@ export async function checkMockup(imagePath: string, brief: string): Promise<Che
       return { pass: true, issues: "Vision check unavailable — skipped" };
     }
 
-    const data = await response.json() as any;
-    const content = data.choices?.[0]?.message?.content?.trim() || "";
-
-    if (content.startsWith("PASS")) {
-      return { pass: true, issues: "" };
+    const data = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> } | null;
+    const verdict = data?.choices?.[0]?.message?.content;
+    if (typeof verdict !== "string" || !verdict.trim()) {
+      console.error("Vision check returned no usable verdict — skipped");
+      return { pass: true, issues: "Vision check unavailable — skipped" };
     }
-
-    // Extract issues after "FAIL:"
-    const issues = content.replace(/^FAIL:\s*/i, "").trim();
-    return { pass: false, issues: issues || content };
+    content = verdict.trim();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error(`Vision check unavailable — skipped (${reason})`);
+    return { pass: true, issues: "Vision check unavailable — skipped" };
   } finally {
     clearTimeout(timeout);
   }
+
+  if (content.startsWith("PASS")) {
+    return { pass: true, issues: "" };
+  }
+
+  const issues = content.replace(/^FAIL:\s*/i, "").trim();
+  return { pass: false, issues: issues || content };
 }
 
 /**
