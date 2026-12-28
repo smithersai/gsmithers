@@ -21,9 +21,10 @@
  * Free tier. ~50ms runtime.
  */
 
-import { describe, test, expect } from 'bun:test';
+import { afterAll, describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
+import { discoverTemplates } from '../scripts/discover-skills';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -99,41 +100,50 @@ const GENERIC_VERB_WATCHLIST = [
 
 // ─── Enumerator ────────────────────────────────────────────────────────────
 
-interface GstackSkill {
-  name: string;
-  templatePath: string;
-}
-
-function enumerateGstackSkills(): GstackSkill[] {
-  const skills: GstackSkill[] = [];
-  // Scan one level deep for */SKILL.md.tmpl plus root SKILL.md.tmpl.
-  const candidates = [
-    path.join(ROOT, 'SKILL.md.tmpl'),
-    ...fs.readdirSync(ROOT, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => path.join(ROOT, d.name, 'SKILL.md.tmpl')),
-  ];
-  for (const tmpl of candidates) {
-    if (!fs.existsSync(tmpl)) continue;
-    const content = fs.readFileSync(tmpl, 'utf-8');
-    // Parse the 'name:' field from YAML frontmatter.
-    const frontmatter = content.match(/^---\n([\s\S]+?)\n---/);
-    if (!frontmatter) continue;
-    const nameMatch = frontmatter[1].match(/^name:\s*(\S+)/m);
-    if (!nameMatch) continue;
-    skills.push({ name: nameMatch[1].trim(), templatePath: tmpl });
+function skillName(templatePath: string, content: string): string {
+  const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!frontmatter) {
+    throw new Error(`${templatePath}: missing YAML frontmatter`);
   }
-  return skills;
+  let data: { name?: unknown } | null;
+  try {
+    data = Bun.YAML.parse(frontmatter[1]) as { name?: unknown } | null;
+  } catch (cause) {
+    throw new Error(`${templatePath}: invalid YAML frontmatter`, { cause });
+  }
+  if (typeof data?.name !== 'string' || !data.name.trim()) {
+    throw new Error(`${templatePath}: missing or invalid skill name`);
+  }
+  return data.name.trim();
 }
 
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 describe('skill-collision-sentinel', () => {
-  const skills = enumerateGstackSkills();
+  const skills = discoverTemplates(ROOT).map(({ tmpl }) => ({
+    templatePath: tmpl,
+    name: skillName(tmpl, fs.readFileSync(path.join(ROOT, tmpl), 'utf8')),
+  }));
+  const names = new Set(skills.map(skill => skill.name));
 
-  test('at least one skill is discovered (sanity)', () => {
+  test('quoted names and CRLF line endings cannot hide a command', () => {
+    expect(skillName('example', '---\r\nname: "review" # host command\r\n---\r\n')).toBe('review');
+  });
+
+  test.each([
+    'name: body-only',
+    '---\nname: [unclosed\n---',
+    '---\ndescription: no command\n---\nname: body-only',
+    '---\nname: "  "\n---',
+    '---\nname: 42\n---',
+  ])('reports the template instead of silently omitting invalid frontmatter (%#)', content => {
+    expect(() => skillName('example/SKILL.md.tmpl', content)).toThrow('example/SKILL.md.tmpl');
+  });
+
+  test('discovers the root skill and the installed skill set', () => {
     // If this fails, the enumerator broke, not the collision check.
     expect(skills.length).toBeGreaterThan(10);
+    expect(names.has('gstack')).toBe(true);
   });
 
   test('no duplicate skill names within gstack', () => {
@@ -159,7 +169,7 @@ describe('skill-collision-sentinel', () => {
       const builtinSet = new Set(builtins);
       const collisions: Array<{ skill: string; builtin: string }> = [];
       for (const { name } of skills) {
-        if (builtinSet.has(name) && !(name in KNOWN_COLLISIONS_TOLERATED)) {
+        if (builtinSet.has(name) && !Object.hasOwn(KNOWN_COLLISIONS_TOLERATED, name)) {
           collisions.push({ skill: name, builtin: name });
         }
       }
@@ -178,14 +188,11 @@ describe('skill-collision-sentinel', () => {
   // AND a real built-in. Prevents the exception list from rotting with
   // stale entries after a rename.
   test('KNOWN_COLLISIONS_TOLERATED entries are all still active collisions', () => {
-    const skillNames = new Set(skills.map(s => s.name));
-    const allBuiltins = new Set<string>();
-    for (const list of Object.values(KNOWN_BUILTINS)) {
-      for (const name of list) allBuiltins.add(name);
-    }
+    const allBuiltins = new Set(Object.values(KNOWN_BUILTINS).flat());
     const stale: string[] = [];
-    for (const name of Object.keys(KNOWN_COLLISIONS_TOLERATED)) {
-      if (!skillNames.has(name)) {
+    for (const [name, reason] of Object.entries(KNOWN_COLLISIONS_TOLERATED)) {
+      if (!reason.trim()) stale.push(`  "/${name}" needs a written justification`);
+      if (!names.has(name)) {
         stale.push(`  "${name}" is in KNOWN_COLLISIONS_TOLERATED but no gstack skill has that name — remove the exception`);
       } else if (!allBuiltins.has(name)) {
         stale.push(`  "${name}" is in KNOWN_COLLISIONS_TOLERATED but no host's KNOWN_BUILTINS lists it — remove the exception`);
@@ -199,7 +206,6 @@ describe('skill-collision-sentinel', () => {
   // Self-check: the /checkpoint rename actually landed. If someone reverts
   // the rename by accident, this catches it.
   test('the /checkpoint collision that started this file is actually resolved', () => {
-    const names = new Set(skills.map(s => s.name));
     expect(names.has('checkpoint')).toBe(false);
     // And the replacements exist.
     expect(names.has('context-save')).toBe(true);
@@ -208,12 +214,8 @@ describe('skill-collision-sentinel', () => {
 
   // Advisory: print a warning for any skill whose name is a generic verb.
   // Doesn't fail — just informs reviewers.
-  test('advisory: generic-verb watchlist (informational)', () => {
-    const watchlist = new Set(GENERIC_VERB_WATCHLIST);
-    const flagged: string[] = [];
-    for (const { name } of skills) {
-      if (watchlist.has(name)) flagged.push(name);
-    }
+  afterAll(() => {
+    const flagged = GENERIC_VERB_WATCHLIST.filter(name => names.has(name));
     if (flagged.length > 0) {
       console.log(
         `\n⚠️  advisory: ${flagged.length} skill(s) use generic verbs that may be at risk ` +
@@ -222,7 +224,5 @@ describe('skill-collision-sentinel', () => {
         `taken, the per-host test above will fail.\n`
       );
     }
-    // Test always passes — this is advisory.
-    expect(true).toBe(true);
   });
 });
