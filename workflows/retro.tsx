@@ -11,6 +11,7 @@ import {
   preambleContextSchema,
   detectBaseBranch,
 } from "../lib/smithers/preamble";
+import { parseRetroLog } from "../lib/smithers/retro";
 import { sh } from "../lib/smithers/shell";
 
 const inputSchema = z.object({
@@ -26,12 +27,14 @@ const commitSchema = z.object({
   insertions: z.number().default(0),
   deletions: z.number().default(0),
   filesChanged: z.number().default(0),
+  testLoc: z.number(),
 });
 
 const authorStatsSchema = z.object({
   commits: z.number(),
   insertions: z.number(),
   deletions: z.number(),
+  testLoc: z.number(),
   topArea: z.string().nullable().default(null),
 });
 
@@ -117,40 +120,11 @@ async function gatherRetroData(
     "log",
     `origin/${baseBranch}`,
     `--since=${sinceIso}`,
-    "--format=%H|%aN|%ae|%ai|%s",
-    "--shortstat",
+    "--format=%H%x00%aN%x00%ae%x00%ai%x00%s",
+    "--numstat",
+    "-z",
   ]);
-
-  const commits: z.infer<typeof commitSchema>[] = [];
-  const blocks = logRaw.split(/\n(?=[a-f0-9]{40}\|)/);
-  for (const block of blocks) {
-    if (!block.trim()) continue;
-    const [header, stats] = block.split("\n", 2);
-    if (!header) continue;
-    const [hash, author, email, timestamp, ...rest] = header.split("|");
-    if (!hash || !author) continue;
-    let insertions = 0;
-    let deletions = 0;
-    let filesChanged = 0;
-    if (stats) {
-      const ins = /(\d+) insertion/.exec(stats);
-      const del = /(\d+) deletion/.exec(stats);
-      const fc = /(\d+) file/.exec(stats);
-      if (ins) insertions = Number(ins[1]);
-      if (del) deletions = Number(del[1]);
-      if (fc) filesChanged = Number(fc[1]);
-    }
-    commits.push({
-      hash,
-      author: author!,
-      email: email ?? "",
-      timestamp: timestamp ?? "",
-      subject: rest.join("|"),
-      insertions,
-      deletions,
-      filesChanged,
-    });
-  }
+  const { commits, fileCounts } = parseRetroLog(logRaw);
 
   const authors: Record<string, z.infer<typeof authorStatsSchema>> = {};
   const hourly: Record<string, number> = {};
@@ -158,11 +132,12 @@ async function gatherRetroData(
 
   for (const c of commits) {
     if (!authors[c.author]) {
-      authors[c.author] = { commits: 0, insertions: 0, deletions: 0, topArea: null };
+      authors[c.author] = { commits: 0, insertions: 0, deletions: 0, testLoc: 0, topArea: null };
     }
     authors[c.author]!.commits += 1;
     authors[c.author]!.insertions += c.insertions;
     authors[c.author]!.deletions += c.deletions;
+    authors[c.author]!.testLoc += c.testLoc;
     const hour = new Date(c.timestamp).getHours().toString().padStart(2, "0");
     hourly[hour] = (hourly[hour] ?? 0) + 1;
     const category = categorizeCommit(c.subject);
@@ -172,28 +147,10 @@ async function gatherRetroData(
   const peakEntry = Object.entries(hourly).sort((a, b) => b[1] - a[1])[0];
   const peakHour = peakEntry ? Number(peakEntry[0]) : null;
 
-  const filesRaw = await sh("git", [
-    "log",
-    `origin/${baseBranch}`,
-    `--since=${sinceIso}`,
-    "--format=",
-    "--name-only",
-  ]);
-  const fileCounts = new Map<string, number>();
-  for (const line of filesRaw.split("\n")) {
-    const f = line.trim();
-    if (!f) continue;
-    fileCounts.set(f, (fileCounts.get(f) ?? 0) + 1);
-  }
   const hotspots = Array.from(fileCounts.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([file, changes]) => ({ file, changes }));
-
-  let testLoc = 0;
-  for (const c of commits) {
-    if (/\b(test|spec)\b/i.test(c.subject)) testLoc += c.insertions;
-  }
 
   return {
     window: input.window,
@@ -207,7 +164,7 @@ async function gatherRetroData(
       contributors: Object.keys(authors).length,
       insertions: commits.reduce((sum, c) => sum + c.insertions, 0),
       deletions: commits.reduce((sum, c) => sum + c.deletions, 0),
-      testLoc,
+      testLoc: commits.reduce((sum, c) => sum + c.testLoc, 0),
     },
     metrics,
     authors,

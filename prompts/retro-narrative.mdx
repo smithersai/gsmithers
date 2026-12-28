@@ -10,9 +10,7 @@ personal section in first person.
 All raw git data was already gathered deterministically — do not re-run git
 commands. Trust the numbers in `props.data`.
 
-```json
 {JSON.stringify(props.data, null, 2)}
-```
 
 ## Your job
 
@@ -20,16 +18,20 @@ Produce a markdown retrospective with these sections **in order**:
 
 ### 1. Tweetable summary (first line, before everything else)
 
-Single line. Example:
-```
-Week of {props.data.startDate}: {props.data.totals.commits} commits ({props.data.totals.contributors} contributors), {Math.round(props.data.totals.insertions / 1000 * 10) / 10}k LOC, {Math.round((props.data.totals.testLoc / Math.max(1, props.data.totals.insertions)) * 100)}% tests, peak: {props.data.peakHour}:00
-```
+Start with this line.
+
+Week of {props.data.startDate} · {props.data.totals.commits} commits
+({props.data.totals.contributors} contributors),
+{props.data.totals.insertions === 0
+  ? "no lines added"
+  : `${props.data.totals.insertions} lines added, ${Math.round(100 * props.data.totals.testLoc / props.data.totals.insertions)}% in test files`}
+{props.data.peakHour === null ? "" : `, peak ${props.data.peakHour}:00`}
 
 ### 2. Summary table
 
 Features shipped, commits, weighted commits, contributors, PRs, logical SLOC,
-raw LOC breakdown, test ratio, active days, sessions. Use the numbers from
-`props.data.totals` and `props.data.metrics`.
+raw LOC breakdown, share of added lines in test files, active days, sessions.
+Use the numbers from `props.data.totals` and `props.data.metrics`.
 
 ### 3. Per-author leaderboard
 
@@ -48,13 +50,15 @@ Commit type breakdown (feat/fix/refactor/test/chore/docs) as percentage bars.
 
 ### 6. Code quality signals
 
-Hotspot analysis (top files by change frequency). Test LOC ratio.
-If test ratio < 20%, call it out as a growth area.
+List the files that changed most often. Report the percentage of added lines
+in test files using `testLoc / insertions`. Use the same calculation for each
+author. With zero insertions, report “no lines added”. The count uses file
+paths. Avoid drawing conclusions about coverage or quality from this share.
 
 ### 7. Your week (personal deep-dive)
 
-For {props.data.currentUser} only. Commits, LOC, test ratio, peak hours, focus
-areas, biggest ship.
+For {props.data.currentUser} only. Commits, LOC, share of added lines in test
+files, peak hours, focus areas, biggest ship.
 - **What you did well** (2-3 specific things anchored in actual commits)
 - **Where to level up** (1-2 specific, actionable suggestions)
 
