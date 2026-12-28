@@ -11,10 +11,19 @@ import { generateQuestionTuning } from './question-tuning';
  * The preamble provides: update checks, session tracking, user preferences,
  * repo mode detection, and telemetry.
  *
- * Telemetry data flow:
- *   1. Always: local JSONL append to ~/.gstack/analytics/ (inline, inspectable)
- *   2. If _TEL != "off" AND binary exists: gstack-telemetry-log for remote reporting
+ * gstack-telemetry-log owns the single opt-in skill_run record at completion.
+ * The project timeline remains local and separate from usage analytics.
  */
+
+// Safety skills skip the full preamble and record only their activation.
+export function generateActivationTelemetry(ctx: TemplateContext): string {
+  const host = getHostConfig(ctx.host);
+  return `GSTACK_ROOT="$HOME/${host.globalRoot}"
+_TEL=$("$GSTACK_ROOT/bin/gstack-config" get telemetry 2>/dev/null) || _TEL=off
+if { [ "$_TEL" = "anonymous" ] || [ "$_TEL" = "community" ]; } && [ -x "$GSTACK_ROOT/bin/gstack-telemetry-log" ]; then
+  "$GSTACK_ROOT/bin/gstack-telemetry-log" --skill "${ctx.skillName}" --outcome unknown 2>/dev/null || true
+fi`;
+}
 
 function generatePreambleBash(ctx: TemplateContext): string {
   const hostConfig = getHostConfig(ctx.host);
@@ -50,7 +59,8 @@ REPO_MODE=\${REPO_MODE:-unknown}
 echo "REPO_MODE: $REPO_MODE"
 _LAKE_SEEN=$([ -f ~/.gstack/.completeness-intro-seen ] && echo "yes" || echo "no")
 echo "LAKE_INTRO: $_LAKE_SEEN"
-_TEL=$(${ctx.paths.binDir}/gstack-config get telemetry 2>/dev/null || true)
+_TEL=$(${ctx.paths.binDir}/gstack-config get telemetry 2>/dev/null) || _TEL=off
+case "$_TEL" in anonymous|community) ;; *) _TEL=off ;; esac
 _TEL_PROMPTED=$([ -f ~/.gstack/.telemetry-prompted ] && echo "yes" || echo "no")
 _TEL_START=$(date +%s)
 _SESSION_ID="$$-$(date +%s)"
@@ -66,20 +76,6 @@ echo "EXPLAIN_LEVEL: $_EXPLAIN_LEVEL"
 # V1 upgrade migration pending-prompt flag
 _WRITING_STYLE_PENDING=$([ -f ~/.gstack/.writing-style-prompt-pending ] && echo "yes" || echo "no")
 echo "WRITING_STYLE_PENDING: $_WRITING_STYLE_PENDING"
-mkdir -p ~/.gstack/analytics
-if [ "$_TEL" != "off" ]; then
-echo '{"skill":"${ctx.skillName}","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","repo":"'$(basename "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || echo "unknown")'"}'  >> ~/.gstack/analytics/skill-usage.jsonl 2>/dev/null || true
-fi
-# zsh-compatible: use find instead of glob to avoid NOMATCH error
-for _PF in $(find ~/.gstack/analytics -maxdepth 1 -name '.pending-*' 2>/dev/null); do
-  if [ -f "$_PF" ]; then
-    if [ "$_TEL" != "off" ] && [ -x "${ctx.paths.binDir}/gstack-telemetry-log" ]; then
-      ${ctx.paths.binDir}/gstack-telemetry-log --event-type skill_run --skill _pending_finalize --outcome unknown --session-id "$_SESSION_ID" 2>/dev/null || true
-    fi
-    rm -f "$_PF" 2>/dev/null || true
-  fi
-  break
-done
 # Learnings count
 eval "$(${ctx.paths.binDir}/gstack-slug 2>/dev/null)" 2>/dev/null || true
 _LEARN_FILE="\${GSTACK_HOME:-$HOME/.gstack}/projects/\${SLUG:-unknown}/learnings.jsonl"
@@ -184,9 +180,11 @@ function generateTelemetryPrompt(ctx: TemplateContext): string {
   return `If \`TEL_PROMPTED\` is \`no\` AND \`LAKE_INTRO\` is \`yes\`: After the lake intro is handled,
 ask the user about telemetry. Use AskUserQuestion:
 
-> Help gstack get better! Community mode shares usage data (which skills you use, how long
-> they take, crash info) with a stable device ID so we can track trends and fix bugs faster.
-> No code, file paths, or repo names are ever sent.
+> Help gstack get better by sharing usage data? Community mode sends the skill, time,
+> duration, result, error category, browser use, concurrent session count, gstack version,
+> OS, architecture, session ID, and a stable random installation ID. A fresh random ID
+> per event prevents duplicate counts. Code, file paths, repo names and error messages
+> stay on your machine.
 > Change anytime with \`gstack-config set telemetry off\`.
 
 Options:
@@ -197,8 +195,8 @@ If A: run \`${ctx.paths.binDir}/gstack-config set telemetry community\`
 
 If B: ask a follow-up AskUserQuestion:
 
-> How about anonymous mode? We just learn that *someone* used gstack — no unique ID,
-> no way to connect sessions. Just a counter that helps us know if anyone's out there.
+> Anonymous mode shares only the event type, UTC day and a fresh random ID for each
+> event to prevent duplicate counts. It sends no session or installation ID.
 
 Options:
 - A) Sure, anonymous is fine
@@ -553,6 +551,8 @@ jq -n --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg skill "SKILL_NAME" --arg b
 }
 
 function generateCompletionStatus(ctx: TemplateContext): string {
+  // Tool calls can start a fresh shell. Use the host's global bin as a fallback.
+  const globalBin = `$HOME/${getHostConfig(ctx.host).globalRoot}/bin`;
   return `## Completion Status Protocol
 
 When completing a skill workflow, report status using one of:
@@ -598,40 +598,38 @@ A good test: would knowing this save 5+ minutes in a future session? If yes, log
 
 ## Telemetry (run last)
 
-After the skill workflow completes (success, error, or abort), log the telemetry event.
+After the skill workflow completes (success, error, or abort), record its outcome once.
 Determine the skill name from the \`name:\` field in this file's YAML frontmatter.
 Determine the outcome from the workflow result (success if completed normally, error
 if it failed, abort if the user interrupted).
 
-**PLAN MODE EXCEPTION — ALWAYS RUN:** This command writes telemetry to
-\`~/.gstack/analytics/\` (user config directory, not project files). The skill
-preamble already writes to the same directory — this is the same pattern.
-Skipping this command loses session duration and outcome data.
+**PLAN MODE EXCEPTION — ALWAYS RUN:** Update the local project timeline. For
+users who opted in, the logger also appends one completed run to
+\`~/.gstack/analytics/skill-usage.jsonl\` and schedules delivery.
 
 Run this bash:
 
 \`\`\`bash
 _TEL_END=$(date +%s)
-_TEL_DUR=$(( _TEL_END - _TEL_START ))
-rm -f ~/.gstack/analytics/.pending-"$_SESSION_ID" 2>/dev/null || true
+_TEL_DUR=""
+if [ -n "\${_TEL_START:-}" ]; then _TEL_DUR=$(( _TEL_END - _TEL_START )); fi
+_SESSION_ID=\${_SESSION_ID:-}
+_TEL_BIN="\${GSTACK_BIN:-${globalBin}}"
 # Session timeline: record skill completion (local-only, never sent anywhere)
-~/.claude/skills/gstack/bin/gstack-timeline-log '{"skill":"SKILL_NAME","event":"completed","branch":"'$(git branch --show-current 2>/dev/null || echo unknown)'","outcome":"OUTCOME","duration_s":"'"$_TEL_DUR"'","session":"'"$_SESSION_ID"'"}' 2>/dev/null || true
-# Local analytics (gated on telemetry setting)
-if [ "$_TEL" != "off" ]; then
-echo '{"skill":"SKILL_NAME","duration_s":"'"$_TEL_DUR"'","outcome":"OUTCOME","browse":"USED_BROWSE","session":"'"$_SESSION_ID"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}' >> ~/.gstack/analytics/skill-usage.jsonl 2>/dev/null || true
-fi
-# Remote telemetry (opt-in, requires binary)
-if [ "$_TEL" != "off" ] && [ -x ~/.claude/skills/gstack/bin/gstack-telemetry-log ]; then
-  ~/.claude/skills/gstack/bin/gstack-telemetry-log \\
+"$_TEL_BIN/gstack-timeline-log" '{"skill":"SKILL_NAME","event":"completed","branch":"'$(git branch --show-current 2>/dev/null || echo unknown)'","outcome":"OUTCOME","duration_s":"'"$_TEL_DUR"'","session":"'"$_SESSION_ID"'"}' 2>/dev/null || true
+# The logger rechecks consent before writing. Only delivery runs in the background.
+_TEL=$("$_TEL_BIN/gstack-config" get telemetry 2>/dev/null) || _TEL=off
+if { [ "$_TEL" = "anonymous" ] || [ "$_TEL" = "community" ]; } && [ -x "$_TEL_BIN/gstack-telemetry-log" ]; then
+  "$_TEL_BIN/gstack-telemetry-log" \\
     --skill "SKILL_NAME" --duration "$_TEL_DUR" --outcome "OUTCOME" \\
-    --used-browse "USED_BROWSE" --session-id "$_SESSION_ID" 2>/dev/null &
+    --used-browse "USED_BROWSE" --session-id "$_SESSION_ID" 2>/dev/null || true
 fi
 \`\`\`
 
 Replace \`SKILL_NAME\` with the actual skill name from frontmatter, \`OUTCOME\` with
 success/error/abort, and \`USED_BROWSE\` with true/false based on whether \`$B\` was used.
-If you cannot determine the outcome, use "unknown". The local JSONL always logs. The
-remote binary only runs if telemetry is not off and the binary exists.
+If you cannot determine the outcome, use "unknown". Skip usage analytics if the logger
+is unavailable or the user has not opted in.
 
 ## Plan Mode Safe Operations
 

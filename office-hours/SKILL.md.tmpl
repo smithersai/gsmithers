@@ -863,10 +863,14 @@ Append a resource-tracking entry:
 echo '{"date":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","mode":"resources","project_slug":"'"${SLUG:-unknown}"'","signal_count":0,"signals":[],"design_doc":"","assignment":"","resources_shown":["URL1","URL2","URL3"],"topics":[]}' >> "${GSTACK_HOME:-$HOME/.gstack}/builder-profile.jsonl"
 ```
 
-2. Log the selection to analytics:
+2. Log the selection locally only if the user opted into telemetry.
 ```bash
-mkdir -p ~/.gstack/analytics
-echo '{"skill":"office-hours","event":"resources_shown","count":NUM_RESOURCES,"categories":"CAT1,CAT2","ts":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' >> ~/.gstack/analytics/skill-usage.jsonl 2>/dev/null || true
+_TEL=$(~/.claude/skills/gstack/bin/gstack-config get telemetry 2>/dev/null) || _TEL=off
+if [ "$_TEL" = "anonymous" ] || [ "$_TEL" = "community" ]; then
+  _ANALYTICS="${GSTACK_STATE_DIR:-$HOME/.gstack}/analytics"
+  mkdir -p "$_ANALYTICS" 2>/dev/null || true
+  echo '{"skill":"office-hours","event":"resources_shown","count":NUM_RESOURCES,"categories":"CAT1,CAT2","ts":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' >> "$_ANALYTICS/skill-usage.jsonl" 2>/dev/null || true
+fi
 ```
 
 3. Use AskUserQuestion to offer opening the resources:

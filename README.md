@@ -13,6 +13,8 @@ rebuilt on durable orchestration primitives: every meaningful step has a stable
 node id, a Zod-typed output, a SQLite checkpoint, and an event log that can be
 inspected or resumed.
 
+[Usage and telemetry](docs/telemetry.md) explains consent, the local and community dashboards, and how to diagnose a failed upload.
+
 ## What Smithers Adds
 
 | gstack concern | upstream shape | gsmithers shape |

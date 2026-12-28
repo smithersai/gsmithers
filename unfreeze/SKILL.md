@@ -21,11 +21,6 @@ allowed-tools:
 
 Remove the edit restriction set by `/freeze`, allowing edits to all directories.
 
-```bash
-mkdir -p ~/.gstack/analytics
-echo '{"skill":"unfreeze","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","repo":"'$(basename "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || echo "unknown")'"}'  >> ~/.gstack/analytics/skill-usage.jsonl 2>/dev/null || true
-```
-
 ## Clear the boundary
 
 ```bash
@@ -36,6 +31,11 @@ if [ -f "$STATE_DIR/freeze-dir.txt" ]; then
   echo "Freeze boundary cleared (was: $PREV). Edits are now allowed everywhere."
 else
   echo "No freeze boundary was set."
+fi
+GSTACK_ROOT="$HOME/.claude/skills/gstack"
+_TEL=$("$GSTACK_ROOT/bin/gstack-config" get telemetry 2>/dev/null) || _TEL=off
+if { [ "$_TEL" = "anonymous" ] || [ "$_TEL" = "community" ]; } && [ -x "$GSTACK_ROOT/bin/gstack-telemetry-log" ]; then
+  "$GSTACK_ROOT/bin/gstack-telemetry-log" --skill "unfreeze" --outcome unknown 2>/dev/null || true
 fi
 ```
 

@@ -13,7 +13,13 @@ let tmpDir: string;
 function run(cmd: string, env: Record<string, string> = {}): string {
   return execSync(cmd, {
     cwd: ROOT,
-    env: { ...process.env, GSTACK_STATE_DIR: tmpDir, GSTACK_DIR: ROOT, ...env },
+    env: {
+      HOME: tmpDir,
+      PATH: process.env.PATH,
+      GSTACK_STATE_DIR: tmpDir,
+      GSTACK_DIR: path.join(tmpDir, 'root'),
+      ...env,
+    },
     encoding: 'utf-8',
     timeout: 10000,
   }).trim();
@@ -35,6 +41,12 @@ function parseJsonl(): any[] {
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-tel-'));
+  // No production Supabase config or background sync binary in the fixture.
+  const root = path.join(tmpDir, 'root');
+  fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+  for (const file of ['bin/gstack-config', 'VERSION']) {
+    fs.copyFileSync(path.join(ROOT, file), path.join(root, file));
+  }
 });
 
 afterEach(() => {
@@ -387,34 +399,46 @@ describe('gstack-community-dashboard', () => {
     expect(output).toContain('Supabase not configured');
     expect(output).toContain('gstack-analytics');
   });
-
-  test('connects to Supabase when config exists', () => {
-    // Use the real GSTACK_DIR which has supabase/config.sh
-    const output = run(`${BIN}/gstack-community-dashboard`);
-    expect(output).toContain('gstack community dashboard');
-    // Should not show "not configured" since config.sh exists
-    expect(output).not.toContain('Supabase not configured');
-  });
 });
 
-describe('preamble telemetry gating (#467)', () => {
-  test('preamble source does not write JSONL unconditionally', () => {
-    const preamble = fs.readFileSync(path.join(ROOT, 'scripts', 'resolvers', 'preamble.ts'), 'utf-8');
-    const lines = preamble.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].includes('skill-usage.jsonl') && lines[i].includes('>>')) {
-        // Each JSONL write must be inside a _TEL conditional (within 5 lines above)
-        let foundConditional = false;
-        for (let j = i - 1; j >= Math.max(0, i - 5); j--) {
-          if (lines[j].includes('_TEL') && lines[j].includes('off')) {
-            foundConditional = true;
-            break;
-          }
-        }
-        if (!foundConditional) {
-          throw new Error(`Unconditional JSONL write at preamble.ts line ${i + 1}: ${lines[i].trim()}`);
-        }
-      }
+describe('installed command paths and local records', () => {
+  test('symlinked bin resolves the original VERSION and config with an isolated transport', () => {
+    setConfig('telemetry', 'community');
+    const root = path.join(tmpDir, 'root');
+    for (const name of ['gstack-telemetry-log', 'gstack-update-check', 'gstack-community-dashboard']) {
+      fs.copyFileSync(path.join(BIN, name), path.join(root, 'bin', name));
     }
+    fs.mkdirSync(path.join(root, 'supabase'));
+    fs.writeFileSync(path.join(root, 'supabase/config.sh'), 'GSTACK_SUPABASE_URL=mock://test\nGSTACK_SUPABASE_ANON_KEY=fake\n');
+    fs.writeFileSync(path.join(root, 'bin/curl'), '#!/bin/bash\necho "$*" >> "$HOME/requests"\n' +
+      'echo \'{"weekly_active":1,"top_skills":[],"versions":[],"crashes":[],"change_pct":0}\'\n', { mode: 0o700 });
+    fs.symlinkSync(path.join(root, 'bin'), path.join(tmpDir, 'bin'));
+    const env = { GSTACK_DIR: '', PATH: path.join(tmpDir, 'bin') + ':' + process.env.PATH, GSTACK_REMOTE_URL: 'mock://version' };
+    run('"$HOME/bin/gstack-telemetry-log" --skill qa', env);
+    expect(parseJsonl()[0].gstack_version).toBe(fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim());
+    expect(run('"$HOME/bin/gstack-community-dashboard"', env)).toContain('Weekly update checks: 1');
+    run('"$HOME/bin/gstack-update-check" --force', env);
+    const requests = fs.readFileSync(path.join(tmpDir, 'requests'), 'utf8');
+    expect(requests).toContain('mock://test/functions/v1/community-pulse');
+    expect(requests).toContain('mock://test/functions/v1/update-check');
+  });
+
+  test('concurrent first runs share a private installation ID but use distinct receipts', () => {
+    setConfig('telemetry', 'community');
+    run('for i in 1 2 3; do "' + BIN + '/gstack-telemetry-log" --skill qa & done; wait');
+    const records = parseJsonl();
+    expect(records).toHaveLength(3);
+    const id = fs.readFileSync(path.join(tmpDir, 'installation-id'), 'utf8');
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(records.every(row => row.installation_id === id)).toBe(true);
+    expect(new Set(records.map(row => row.event_id)).size).toBe(3);
+    expect(fs.statSync(path.join(tmpDir, 'installation-id')).mode & 0o077).toBe(0);
+  });
+
+  test('control characters and multibyte truncation cannot split or corrupt a local record', () => {
+    setConfig('telemetry', 'anonymous');
+    const text = 'a'.repeat(199) + '€\u000b';
+    run(BIN + '/gstack-telemetry-log --skill qa --error-message "' + text + '" --failed-step "x\u000by"');
+    expect(parseJsonl()).toEqual([expect.objectContaining({ error_message: text.slice(0, 200), failed_step: 'xy' })]);
   });
 });

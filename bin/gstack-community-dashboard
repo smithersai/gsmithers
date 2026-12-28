@@ -2,7 +2,7 @@
 # gstack-community-dashboard — community usage stats from Supabase
 #
 # Calls the community-pulse edge function for aggregated stats:
-# skill popularity, crash clusters, version distribution, retention.
+# update checks, skill runs, crash clusters and version distribution.
 #
 # Env overrides (for testing):
 #   GSTACK_DIR                    — override auto-detected gstack root
@@ -10,7 +10,7 @@
 #   GSTACK_SUPABASE_ANON_KEY      — override Supabase anon key
 set -uo pipefail
 
-GSTACK_DIR="${GSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+GSTACK_DIR="${GSTACK_DIR:-$(cd -P "$(dirname "$0")/.." && pwd -P)}"
 
 # Source Supabase config if not overridden by env
 if [ -z "${GSTACK_SUPABASE_URL:-}" ] && [ -f "$GSTACK_DIR/supabase/config.sh" ]; then
@@ -30,75 +30,64 @@ if [ -z "$SUPABASE_URL" ] || [ -z "$ANON_KEY" ]; then
   exit 0
 fi
 
-# ─── Fetch aggregated stats from edge function ────────────────
-DATA="$(curl -sf --max-time 15 \
-  "${SUPABASE_URL}/functions/v1/community-pulse" \
-  -H "apikey: ${ANON_KEY}" \
-  2>/dev/null || echo "{}")"
-
 echo "gstack community dashboard"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 
-# ─── Weekly active installs ──────────────────────────────────
-WEEKLY="$(echo "$DATA" | grep -o '"weekly_active":[0-9]*' | grep -o '[0-9]*' || echo "0")"
-CHANGE="$(echo "$DATA" | grep -o '"change_pct":[0-9-]*' | grep -o '[0-9-]*' || echo "0")"
+# Buffer the transfer first. A transport error can arrive after a valid JSON body.
+if ! DATA="$(curl -q -fs --max-filesize 65536 --max-time 15 \
+  "${SUPABASE_URL}/functions/v1/community-pulse" \
+  -H "apikey: ${ANON_KEY}")" || ! printf '%s' "$DATA" | bun -e '
+const p = JSON.parse(await Bun.stdin.text());
+const legacy = !("weekly_update_checks" in p);
+const checks = legacy ? p.weekly_active : p.weekly_update_checks;
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const validRows = (rows, key, field) => Array.isArray(rows) &&
+  rows.every(row => typeof row[key] === "string" && count(row[field]));
+if (p.error || !count(checks) ||
+    !(Number.isSafeInteger(p.change_pct) || (!legacy && p.change_pct === null)) ||
+    (!legacy && (!count(p.previous_week_update_checks) || !count(p.weekly_skill_runs) ||
+      !Number.isFinite(Date.parse(p.as_of)))) ||
+    !validRows(p.top_skills, "skill", "count") ||
+    !validRows(p.crashes, "error_class", "total_occurrences") ||
+    !validRows(p.versions, "version", "count")) process.exit(1);
 
-echo "Weekly active installs: ${WEEKLY}"
-if [ "$CHANGE" -gt 0 ] 2>/dev/null; then
-  echo "  Change: +${CHANGE}%"
-elif [ "$CHANGE" -lt 0 ] 2>/dev/null; then
-  echo "  Change: ${CHANGE}%"
-fi
-echo ""
+// Older endpoints also sent an empty success on errors. Do not present that
+// response as a verified zero. Their non-empty rankings could also be capped.
+if (legacy) {
+  if (!checks && !p.top_skills.length && !p.crashes.length && !p.versions.length) process.exit(1);
+  console.log("Legacy endpoint. Counts and rankings may be incomplete.");
+} else {
+  console.log(`As of ${new Date(p.as_of).toISOString()}`);
+  console.log(`Weekly skill runs: ${p.weekly_skill_runs}`);
+}
+console.log(`Weekly update checks: ${checks}`);
+if (!legacy) console.log(`  Previous 7 days: ${p.previous_week_update_checks}`);
+if (p.change_pct === null) console.log("  Change unavailable (no previous checks)");
+else if (!legacy || p.change_pct) console.log(`  Change: ${p.change_pct > 0 ? "+" : ""}${p.change_pct}%`);
 
-# ─── Skill popularity (top 10) ───────────────────────────────
-echo "Top skills (last 7 days)"
-echo "────────────────────────"
+// Labels originate in telemetry. Keep control characters out of the terminal.
+const label = s => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+console.log("\nTop skills (last 7 days)");
+for (const { skill, count } of p.top_skills.slice(0, 10))
+  console.log(`  /${label(skill).padEnd(20)} ${count} runs`);
+if (!p.top_skills.length) console.log("  No data yet");
 
-# Parse top_skills array from JSON
-SKILLS="$(echo "$DATA" | grep -o '"top_skills":\[[^]]*\]' || echo "")"
-if [ -n "$SKILLS" ] && [ "$SKILLS" != '"top_skills":[]' ]; then
-  # Parse each object — handle any key order (JSONB doesn't preserve order)
-  echo "$SKILLS" | grep -o '{[^}]*}' | while read -r OBJ; do
-    SKILL="$(echo "$OBJ" | grep -o '"skill":"[^"]*"' | awk -F'"' '{print $4}')"
-    COUNT="$(echo "$OBJ" | grep -o '"count":[0-9]*' | grep -o '[0-9]*')"
-    [ -n "$SKILL" ] && [ -n "$COUNT" ] && printf "  /%-20s %s runs\n" "$SKILL" "$COUNT"
-  done
-else
-  echo "  No data yet"
-fi
-echo ""
+console.log("\nTop crash clusters (all time)");
+for (const row of p.crashes.slice(0, 5)) {
+  const version = typeof row.gstack_version === "string" ? ` (v${label(row.gstack_version)})` : "";
+  console.log(`  ${label(row.error_class)}${version}  ${row.total_occurrences} occurrences`);
+}
+if (!p.crashes.length) console.log("  No crashes reported");
 
-# ─── Crash clusters ──────────────────────────────────────────
-echo "Top crash clusters"
-echo "──────────────────"
-
-CRASHES="$(echo "$DATA" | grep -o '"crashes":\[[^]]*\]' || echo "")"
-if [ -n "$CRASHES" ] && [ "$CRASHES" != '"crashes":[]' ]; then
-  echo "$CRASHES" | grep -o '{[^}]*}' | head -5 | while read -r OBJ; do
-    ERR="$(echo "$OBJ" | grep -o '"error_class":"[^"]*"' | awk -F'"' '{print $4}')"
-    C="$(echo "$OBJ" | grep -o '"total_occurrences":[0-9]*' | grep -o '[0-9]*')"
-    [ -n "$ERR" ] && printf "  %-30s %s occurrences\n" "$ERR" "${C:-?}"
-  done
-else
-  echo "  No crashes reported"
-fi
-echo ""
-
-# ─── Version distribution ────────────────────────────────────
-echo "Version distribution (last 7 days)"
-echo "───────────────────────────────────"
-
-VERSIONS="$(echo "$DATA" | grep -o '"versions":\[[^]]*\]' || echo "")"
-if [ -n "$VERSIONS" ] && [ "$VERSIONS" != '"versions":[]' ]; then
-  echo "$VERSIONS" | grep -o '{[^}]*}' | head -5 | while read -r OBJ; do
-    VER="$(echo "$OBJ" | grep -o '"version":"[^"]*"' | awk -F'"' '{print $4}')"
-    COUNT="$(echo "$OBJ" | grep -o '"count":[0-9]*' | grep -o '[0-9]*')"
-    [ -n "$VER" ] && [ -n "$COUNT" ] && printf "  v%-15s %s events\n" "$VER" "$COUNT"
-  done
-else
-  echo "  No data yet"
+console.log("\nVersion distribution (last 7 days)");
+for (const { version, count } of p.versions.slice(0, 5))
+  console.log(`  v${label(version).padEnd(15)} ${count} runs`);
+if (!p.versions.length) console.log("  No data yet");
+' 2>/dev/null; then
+  echo "Community statistics unavailable. Try again later."
+  echo "For local analytics: gstack-analytics"
+  exit 1
 fi
 
 echo ""

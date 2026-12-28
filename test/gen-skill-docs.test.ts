@@ -261,14 +261,11 @@ describe('gen-skill-docs', () => {
     expect(content).toContain('~/.gstack/analytics');
   });
 
-  test('preamble .pending-* glob is zsh-safe (uses find, not shell glob)', () => {
+  test('preamble leaves legacy pending markers to the logger', () => {
     for (const skill of ALL_SKILLS) {
       const content = fs.readFileSync(path.join(ROOT, skill.dir, 'SKILL.md'), 'utf-8');
-      if (!content.includes('.pending-')) continue;
-      // Must NOT have a bare shell glob ".pending-*" outside of find's -name argument
-      expect(content).not.toMatch(/for _PF in [^\n]*\/\.pending-\*/);
-      // Must use find to avoid zsh NOMATCH error on glob expansion
-      expect(content).toContain("find ~/.gstack/analytics -maxdepth 1 -name '.pending-*'");
+      expect(content).not.toContain('.pending-*');
+      expect(content).not.toContain('_pending_finalize');
     }
   });
 
@@ -2350,10 +2347,11 @@ describe('telemetry', () => {
     expect(content).toContain('PLAN MODE EXCEPTION');
   });
 
-  test('generated SKILL.md contains pending marker handling', () => {
+  test('generated SKILL.md invokes the telemetry logger only at completion', () => {
     const content = fs.readFileSync(path.join(ROOT, 'SKILL.md'), 'utf-8');
-    expect(content).toContain('.pending');
-    expect(content).toContain('_pending_finalize');
+    const [start, completion] = content.split('## Telemetry (run last)');
+    expect(start).not.toContain('gstack-telemetry-log');
+    expect(completion.match(/gstack-telemetry-log" \\/g)).toHaveLength(1);
   });
 
   test('telemetry blocks appear in all skill files that use PREAMBLE', () => {
@@ -2442,24 +2440,9 @@ describe('community fixes wave', () => {
     }
   });
 
-  // #467 — Telemetry: preamble JSONL writes are gated by telemetry setting
-  test('preamble JSONL writes are inside telemetry conditional', () => {
+  test('preamble never writes usage events directly', () => {
     const preamble = fs.readFileSync(path.join(ROOT, 'scripts/resolvers/preamble.ts'), 'utf-8');
-    // Find all skill-usage.jsonl write lines
-    const lines = preamble.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].includes('skill-usage.jsonl') && lines[i].includes('>>')) {
-        // Look backwards for a telemetry conditional within 5 lines
-        let foundConditional = false;
-        for (let j = i - 1; j >= Math.max(0, i - 5); j--) {
-          if (lines[j].includes('_TEL') && lines[j].includes('off')) {
-            foundConditional = true;
-            break;
-          }
-        }
-        expect(foundConditional).toBe(true);
-      }
-    }
+    expect(preamble).not.toMatch(/>>[^\n]*skill-usage\.jsonl/);
   });
 });
 

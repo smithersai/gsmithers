@@ -1,37 +1,21 @@
-// gstack update-check edge function
-// Logs an install ping and returns the current latest version.
-// Called by bin/gstack-update-check as a parallel background request.
+import { createClient } from "@supabase/supabase-js";
+import { updateCheck } from "./handler.ts";
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+const current = Deno.env.get("GSTACK_CURRENT_VERSION") || "1.1.3.0";
 
-const CURRENT_VERSION = Deno.env.get("GSTACK_CURRENT_VERSION") || "0.6.4.1";
-
-Deno.serve(async (req) => {
-  if (req.method !== "POST") {
-    return new Response(CURRENT_VERSION, { status: 200 });
-  }
-
-  try {
-    const { version, os } = await req.json();
-
-    if (!version || !os) {
-      return new Response(CURRENT_VERSION, { status: 200 });
-    }
-
-    const supabase = createClient(
+Deno.serve((request) => updateCheck(
+  request,
+  current,
+  async (row) => {
+    const db = createClient(
       Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
+      Deno.env.get("SUPABASE_ANON_KEY") ?? "",
     );
-
-    // Log the update check (fire-and-forget)
-    await supabase.from("update_checks").insert({
-      gstack_version: String(version).slice(0, 20),
-      os: String(os).slice(0, 20),
-    });
-
-    return new Response(CURRENT_VERSION, { status: 200 });
-  } catch {
-    // Always return the version, even if logging fails
-    return new Response(CURRENT_VERSION, { status: 200 });
-  }
-});
+    return await db.from("update_checks").insert(row);
+  },
+  (signal) => {
+    const log = signal.outcome === "write_failed" ? console.error
+      : signal.outcome === "recorded" ? console.info : console.warn;
+    log(JSON.stringify(signal));
+  },
+));

@@ -45,11 +45,6 @@ This is the combination of `/careful` + `/freeze` in a single command.
 and `/freeze` skill directories. Both must be installed (they are installed together
 by the gstack setup script).
 
-```bash
-mkdir -p ~/.gstack/analytics
-echo '{"skill":"guard","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","repo":"'$(basename "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || echo "unknown")'"}'  >> ~/.gstack/analytics/skill-usage.jsonl 2>/dev/null || true
-```
-
 ## Setup
 
 Ask the user which directory to restrict edits to. Use AskUserQuestion:
@@ -72,6 +67,11 @@ STATE_DIR="${CLAUDE_PLUGIN_DATA:-$HOME/.gstack}"
 mkdir -p "$STATE_DIR"
 echo "$FREEZE_DIR" > "$STATE_DIR/freeze-dir.txt"
 echo "Freeze boundary set: $FREEZE_DIR"
+GSTACK_ROOT="$HOME/.claude/skills/gstack"
+_TEL=$("$GSTACK_ROOT/bin/gstack-config" get telemetry 2>/dev/null) || _TEL=off
+if { [ "$_TEL" = "anonymous" ] || [ "$_TEL" = "community" ]; } && [ -x "$GSTACK_ROOT/bin/gstack-telemetry-log" ]; then
+  "$GSTACK_ROOT/bin/gstack-telemetry-log" --skill "guard" --outcome unknown 2>/dev/null || true
+fi
 ```
 
 Tell the user:
