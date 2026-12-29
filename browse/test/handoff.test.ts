@@ -5,31 +5,13 @@
  * Integration tests cover the full handoff flow with real Playwright browsers.
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { startTestServer } from './test-server';
+import { describe, test, expect } from 'bun:test';
+import { handleReadCommand, handleWriteCommand, useBrowserFixture } from './browser-fixture';
 import { BrowserManager, type BrowserState } from '../src/browser-manager';
-import { handleWriteCommand as _handleWriteCommand } from '../src/write-commands';
 import { handleMetaCommand } from '../src/meta-commands';
 
-const handleWriteCommand = (cmd: string, args: string[], b: BrowserManager) =>
-  _handleWriteCommand(cmd, args, b.getActiveSession(), b);
-
-let testServer: ReturnType<typeof startTestServer>;
-let bm: BrowserManager;
-let baseUrl: string;
-
-beforeAll(async () => {
-  testServer = startTestServer(0);
-  baseUrl = testServer.url;
-
-  bm = new BrowserManager();
-  await bm.launch();
-});
-
-afterAll(() => {
-  try { testServer.server.stop(); } catch {}
-  setTimeout(() => process.exit(0), 500);
-});
+const site = useBrowserFixture();
+const { bm } = site;
 
 // ─── Unit Tests: Failure Tracking (no browser needed) ────────────
 
@@ -81,7 +63,7 @@ describe('failure tracking', () => {
 
 describe('saveState', () => {
   test('captures cookies and page URLs', async () => {
-    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    await handleWriteCommand('goto', [site.url + '/basic.html'], bm);
     await handleWriteCommand('cookie', ['testcookie=testvalue'], bm);
 
     const state = await bm.saveState();
@@ -93,7 +75,7 @@ describe('saveState', () => {
   }, 15000);
 
   test('captures localStorage and sessionStorage', async () => {
-    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    await handleWriteCommand('goto', [site.url + '/basic.html'], bm);
     const page = bm.getPage();
     await page.evaluate(() => {
       localStorage.setItem('lsKey', 'lsValue');
@@ -113,14 +95,14 @@ describe('saveState', () => {
     while (bm.getTabCount() > 1) {
       await bm.closeTab();
     }
-    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
-    await handleMetaCommand('newtab', [baseUrl + '/form.html'], bm, () => {});
+    await handleWriteCommand('goto', [site.url + '/basic.html'], bm);
+    await handleMetaCommand('newtab', [site.url + '/forms.html'], bm, () => {});
 
     const state = await bm.saveState();
     expect(state.pages.length).toBe(2);
     const activePage = state.pages.find(p => p.isActive);
     expect(activePage).toBeDefined();
-    expect(activePage!.url).toContain('/form.html');
+    expect(activePage!.url).toContain('/forms.html');
 
     await bm.closeTab();
   }, 15000);
@@ -128,7 +110,7 @@ describe('saveState', () => {
 
 describe('restoreState', () => {
   test('state survives recreateContext round-trip', async () => {
-    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    await handleWriteCommand('goto', [site.url + '/basic.html'], bm);
     await handleWriteCommand('cookie', ['restored=yes'], bm);
 
     const stateBefore = await bm.saveState();
@@ -162,7 +144,7 @@ describe('handoff edge cases', () => {
   });
 
   test('resume without prior handoff works via meta command', async () => {
-    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    await handleWriteCommand('goto', [site.url + '/basic.html'], bm);
     const result = await handleMetaCommand('resume', [], bm, () => {});
     expect(result).toContain('RESUMED');
   }, 15000);
@@ -179,7 +161,7 @@ describe('handoff integration', () => {
 
     try {
       // Set up state
-      await handleWriteCommand('goto', [baseUrl + '/basic.html'], hbm);
+      await handleWriteCommand('goto', [site.url + '/basic.html'], hbm);
       await handleWriteCommand('cookie', ['handoff_test=preserved'], hbm);
 
       // Handoff
@@ -190,7 +172,6 @@ describe('handoff integration', () => {
       expect(hbm.getIsHeaded()).toBe(true);
 
       // Verify cookies survived
-      const { handleReadCommand } = await import('../src/read-commands');
       const cookiesResult = await handleReadCommand('cookies', [], hbm);
       expect(cookiesResult).toContain('handoff_test');
 
@@ -211,8 +192,8 @@ describe('handoff integration', () => {
     await hbm.launch();
 
     try {
-      await handleWriteCommand('goto', [baseUrl + '/basic.html'], hbm);
-      await handleMetaCommand('newtab', [baseUrl + '/form.html'], hbm, () => {});
+      await handleWriteCommand('goto', [site.url + '/basic.html'], hbm);
+      await handleMetaCommand('newtab', [site.url + '/forms.html'], hbm, () => {});
       expect(hbm.getTabCount()).toBe(2);
 
       await hbm.handoff('multi-tab test');
@@ -228,7 +209,7 @@ describe('handoff integration', () => {
     await hbm.launch();
 
     try {
-      await handleWriteCommand('goto', [baseUrl + '/basic.html'], hbm);
+      await handleWriteCommand('goto', [site.url + '/basic.html'], hbm);
       const result = await handleMetaCommand('handoff', ['CAPTCHA', 'stuck'], hbm, () => {});
       expect(result).toContain('CAPTCHA stuck');
     } finally {

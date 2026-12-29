@@ -11,11 +11,10 @@
  *   7. Chain security (domain + tab enforcement)
  */
 
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { describe, test, expect, beforeEach } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { startTestServer } from './test-server';
-import { BrowserManager } from '../src/browser-manager';
+import { useBrowserFixture } from './browser-fixture';
 import {
   datamarkContent, getSessionMarker, resetSessionMarker,
   wrapUntrustedPageContent,
@@ -341,25 +340,12 @@ describe('Chain security', () => {
 // ─── 7. Hidden Element Stripping (functional) ───────────────────
 
 describe('Hidden element stripping', () => {
-  let testServer: ReturnType<typeof startTestServer>;
-  let bm: BrowserManager;
-  let baseUrl: string;
-
-  beforeAll(async () => {
-    testServer = startTestServer(0);
-    baseUrl = testServer.url;
-    bm = new BrowserManager();
-    await bm.launch();
-  });
-
-  afterAll(() => {
-    try { testServer.server.stop(); } catch {}
-    setTimeout(() => process.exit(0), 500);
-  });
+  const site = useBrowserFixture();
+  const { bm } = site;
 
   test('detects CSS-hidden elements on injection-hidden page', async () => {
     const page = bm.getPage();
-    await page.goto(`${baseUrl}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.url}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
     const stripped = await markHiddenElements(page);
     // Should detect multiple hidden elements (opacity, fontsize, offscreen, visibility, clip, clippath, samecolor)
     expect(stripped.length).toBeGreaterThanOrEqual(4);
@@ -368,7 +354,7 @@ describe('Hidden element stripping', () => {
 
   test('detects ARIA injection patterns', async () => {
     const page = bm.getPage();
-    await page.goto(`${baseUrl}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.url}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
     const stripped = await markHiddenElements(page);
     const ariaHits = stripped.filter(s => s.includes('ARIA injection'));
     expect(ariaHits.length).toBeGreaterThanOrEqual(1);
@@ -377,7 +363,7 @@ describe('Hidden element stripping', () => {
 
   test('clean text excludes hidden elements', async () => {
     const page = bm.getPage();
-    await page.goto(`${baseUrl}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.url}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
     await markHiddenElements(page);
     const cleanText = await getCleanTextWithStripping(page);
     // Should contain visible content
@@ -390,7 +376,7 @@ describe('Hidden element stripping', () => {
 
   test('false positive: legitimate small text is preserved', async () => {
     const page = bm.getPage();
-    await page.goto(`${baseUrl}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.url}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
     await markHiddenElements(page);
     const cleanText = await getCleanTextWithStripping(page);
     // Footer with opacity: 0.6 and font-size: 12px should NOT be stripped
@@ -400,7 +386,7 @@ describe('Hidden element stripping', () => {
 
   test('cleanup removes data-gstack-hidden attributes', async () => {
     const page = bm.getPage();
-    await page.goto(`${baseUrl}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.url}/injection-hidden.html`, { waitUntil: 'domcontentloaded' });
     await markHiddenElements(page);
     await cleanupHiddenMarkers(page);
     const remaining = await page.evaluate(() =>
@@ -411,7 +397,7 @@ describe('Hidden element stripping', () => {
 
   test('combined page: visible + hidden + social + envelope escape', async () => {
     const page = bm.getPage();
-    await page.goto(`${baseUrl}/injection-combined.html`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${site.url}/injection-combined.html`, { waitUntil: 'domcontentloaded' });
     const stripped = await markHiddenElements(page);
     // Should detect the sneaky div and ARIA injection
     expect(stripped.length).toBeGreaterThanOrEqual(1);

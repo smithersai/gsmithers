@@ -10,23 +10,13 @@
  * No LLM involved — this is a deterministic functional test.
  */
 
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
-import { BrowserManager } from '../src/browser-manager';
-import { handleReadCommand as _handleReadCommand } from '../src/read-commands';
-import { handleWriteCommand as _handleWriteCommand } from '../src/write-commands';
+import { describe, test, expect, beforeAll } from 'bun:test';
+import { handleReadCommand, handleWriteCommand, useBrowserFixture } from './browser-fixture';
 
-const handleReadCommand = (cmd: string, args: string[], b: BrowserManager) =>
-  _handleReadCommand(cmd, args, b.getActiveSession());
-const handleWriteCommand = (cmd: string, args: string[], b: BrowserManager) =>
-  _handleWriteCommand(cmd, args, b.getActiveSession(), b);
 import { generateCompareHtml } from '../../design/src/compare';
 import * as fs from 'fs';
 import * as path from 'path';
-
-let bm: BrowserManager;
-let boardUrl: string;
-let server: ReturnType<typeof Bun.serve>;
-let tmpDir: string;
+import { tmpdir } from 'os';
 
 // Create a minimal 1x1 pixel PNG for test variants
 function createTestPng(filePath: string): void {
@@ -38,41 +28,29 @@ function createTestPng(filePath: string): void {
   fs.writeFileSync(filePath, png);
 }
 
+function startComparisonBoard() {
+  const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'compare-board-test-'));
+  try {
+    const images = ['A', 'B', 'C'].map(label => path.join(tmpDir, `variant-${label}.png`));
+    images.forEach(createTestPng);
+    const html = generateCompareHtml(images);
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: () => new Response(html, { headers: { 'Content-Type': 'text/html' } }),
+    });
+    return { server, url: `http://127.0.0.1:${server.port}` };
+  } finally {
+    // The generated HTML embeds the image data.
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+const site = useBrowserFixture(startComparisonBoard);
+const { bm } = site;
+
 beforeAll(async () => {
-  // Create test PNG files
-  tmpDir = '/tmp/compare-board-test-' + Date.now();
-  fs.mkdirSync(tmpDir, { recursive: true });
-
-  createTestPng(path.join(tmpDir, 'variant-A.png'));
-  createTestPng(path.join(tmpDir, 'variant-B.png'));
-  createTestPng(path.join(tmpDir, 'variant-C.png'));
-
-  // Generate comparison board HTML using the real compare module
-  const html = generateCompareHtml([
-    path.join(tmpDir, 'variant-A.png'),
-    path.join(tmpDir, 'variant-B.png'),
-    path.join(tmpDir, 'variant-C.png'),
-  ]);
-
-  // Serve the board via HTTP (browse blocks file:// URLs for security)
-  server = Bun.serve({
-    port: 0,
-    fetch() {
-      return new Response(html, { headers: { 'Content-Type': 'text/html' } });
-    },
-  });
-  boardUrl = `http://localhost:${server.port}`;
-
-  // Launch browser and navigate to the board
-  bm = new BrowserManager();
-  await bm.launch();
-  await handleWriteCommand('goto', [boardUrl], bm);
-});
-
-afterAll(() => {
-  try { server.stop(); } catch {}
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-  setTimeout(() => process.exit(0), 500);
+  await handleWriteCommand('goto', [site.url], bm);
 });
 
 // ─── DOM Structure ──────────────────────────────────────────────
@@ -133,7 +111,7 @@ describe('Comparison board DOM structure', () => {
 describe('Submit feedback flow', () => {
   test('submit without interaction returns empty preferred', async () => {
     // Reset page state
-    await handleWriteCommand('goto', [boardUrl], bm);
+    await handleWriteCommand('goto', [site.url], bm);
 
     // Click submit without picking anything
     await handleReadCommand('js', [
@@ -158,7 +136,7 @@ describe('Submit feedback flow', () => {
 
   test('submit with pick + rating + comment returns structured JSON', async () => {
     // Fresh page
-    await handleWriteCommand('goto', [boardUrl], bm);
+    await handleWriteCommand('goto', [site.url], bm);
 
     // Pick variant B
     await handleReadCommand('js', [
@@ -230,7 +208,7 @@ describe('Submit feedback flow', () => {
 describe('Regenerate flow', () => {
   test('regenerate button sets status to "regenerate"', async () => {
     // Fresh page
-    await handleWriteCommand('goto', [boardUrl], bm);
+    await handleWriteCommand('goto', [site.url], bm);
 
     // Click "Totally different" chiclet then regenerate
     await handleReadCommand('js', [
@@ -256,7 +234,7 @@ describe('Regenerate flow', () => {
 
   test('"More like this" sets regenerate with variant reference', async () => {
     // Fresh page
-    await handleWriteCommand('goto', [boardUrl], bm);
+    await handleWriteCommand('goto', [site.url], bm);
 
     // Click "More like this" on variant B
     await handleReadCommand('js', [
@@ -278,7 +256,7 @@ describe('Regenerate flow', () => {
 
   test('regenerate with custom text', async () => {
     // Fresh page
-    await handleWriteCommand('goto', [boardUrl], bm);
+    await handleWriteCommand('goto', [site.url], bm);
 
     // Type custom regeneration text
     await handleReadCommand('js', [
@@ -304,7 +282,7 @@ describe('Regenerate flow', () => {
 describe('Agent polling pattern (simulates what $B eval does)', () => {
   test('status is empty before user action', async () => {
     // Fresh page — simulates agent's first poll
-    await handleWriteCommand('goto', [boardUrl], bm);
+    await handleWriteCommand('goto', [site.url], bm);
 
     const status = await handleReadCommand('js', [
       'document.getElementById("status").textContent'
@@ -313,7 +291,7 @@ describe('Agent polling pattern (simulates what $B eval does)', () => {
   });
 
   test('full polling cycle: empty → submitted → read JSON', async () => {
-    await handleWriteCommand('goto', [boardUrl], bm);
+    await handleWriteCommand('goto', [site.url], bm);
 
     // Poll 1: empty (user hasn't acted)
     const poll1 = await handleReadCommand('js', [
