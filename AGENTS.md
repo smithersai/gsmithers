@@ -1,12 +1,16 @@
-# gstack — AI Engineering Workflow
+# gsmithers
 
-gstack is a collection of SKILL.md files that give AI agents structured roles for
-software development. Each skill is a specialist: CEO reviewer, eng manager,
-designer, QA lead, release engineer, debugger, and more.
+This fork implements gstack workflows in [workflows/](workflows/README.md).
+Edit the typed workflow in `workflows/*.tsx`, its prompt in `prompts/`, or shared
+helpers in `lib/smithers/`. For example, the retrospective runs through
+[retro.tsx](workflows/retro.tsx) and uses [the narrative prompt](prompts/retro-narrative.mdx).
 
 ## Available skills
 
-Skills live in `.agents/skills/`. Invoke them by name (e.g., `/office-hours`).
+Host skills use `SKILL.md.tmpl` as their source. [Development setup](CONTRIBUTING.md#quick-start)
+creates local skill links, including `.agents/skills/gstack`. The Codex generator writes
+individual skills to `.agents/skills/gstack-<skill>/SKILL.md`. The table uses
+the short names from their frontmatter.
 
 | Skill | What it does |
 |-------|-------------|
@@ -16,14 +20,14 @@ Skills live in `.agents/skills/`. Invoke them by name (e.g., `/office-hours`).
 | `/plan-design-review` | Rate each design dimension 0-10, explain what a 10 looks like. |
 | `/design-consultation` | Build a complete design system from scratch. |
 | `/review` | Pre-landing PR review. Finds bugs that pass CI but break in prod. |
-| `/debug` | Systematic root-cause debugging. No fixes without investigation. |
+| `/investigate` | Systematic root-cause debugging. No fixes without investigation. |
 | `/design-review` | Design audit + fix loop with atomic commits. |
 | `/qa` | Open a real browser, find bugs, fix them, re-verify. |
 | `/qa-only` | Same as /qa but report only — no code changes. |
 | `/ship` | Run tests, review, push, open PR. One command. |
 | `/document-release` | Update all docs to match what you just shipped. |
 | `/retro` | Weekly retro with per-person breakdowns and shipping streaks. |
-| `/browse` | Headless browser — real Chromium, real clicks, ~100ms/command. |
+| `/browse` | Headless browser — real Chromium and browser interactions. |
 | `/setup-browser-cookies` | Import cookies from your real browser for authenticated testing. |
 | `/careful` | Warn before destructive commands (rm -rf, DROP TABLE, force-push). |
 | `/freeze` | Lock edits to one directory. Hard block, not just a warning. |
@@ -35,7 +39,9 @@ Skills live in `.agents/skills/`. Invoke them by name (e.g., `/office-hours`).
 
 ```bash
 bun install              # install dependencies
-bun test                 # run tests (free, <5s)
+bun run workflow:list    # list Smithers workflows
+bun run typecheck        # check TypeScript
+bun run test             # run the package test suite without paid evaluations
 bun run build            # generate docs + compile binaries
 bun run gen:skill-docs   # regenerate SKILL.md files from templates
 bun run skill:check      # health dashboard for all skills

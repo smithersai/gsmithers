@@ -1,26 +1,27 @@
-# Contributing to gstack
+# Contributing to gsmithers
 
-Thanks for wanting to make gstack better. Whether you're fixing a typo in a skill prompt or building an entirely new workflow, this guide will get you up and running fast.
+This is the Smithers fork of [gstack](https://github.com/garrytan/gstack).
+The package name, helper scripts and host installation paths still use `gstack`.
 
 ## Quick start
 
-gstack skills are Markdown files that Claude Code discovers from a `skills/` directory. Normally they live at `~/.claude/skills/gstack/` (your global install). But when you're developing gstack itself, you want Claude Code to use the skills *in your working tree* — so edits take effect instantly without copying or deploying anything.
-
-That's what dev mode does. It symlinks your repo into the local `.claude/skills/` directory so Claude Code reads skills straight from your checkout.
-
 ```bash
-git clone https://github.com/garrytan/gstack.git && cd gstack
-bun install                    # install dependencies
-bin/dev-setup                  # activate dev mode
+git clone https://github.com/smithersai/gsmithers.git
+cd gsmithers
+bun install
+bun run workflow:list
 ```
 
-> **Full clone vs shallow.** The README's user-facing install uses `--depth 1` for speed. As a contributor, use a full clone (no `--depth` flag) — you'll need history for `git log`, `git blame`, `git bisect`, and reviewing PRs against earlier versions. If you already have a `--depth 1` clone from following the README, promote it to a full clone with `git fetch --unshallow`.
+The list should include `workflows/retro.tsx`. To change a Smithers workflow,
+edit its `.tsx` file and the corresponding prompts in `prompts/`. See the
+[workflow guide](workflows/README.md) for a graph preview that runs no agents.
+Run `bun run typecheck` and `bun run test` before submitting your change.
 
-Now edit any `SKILL.md`, invoke it in Claude Code (e.g. `/review`), and see your changes live. When you're done developing:
-
-```bash
-bin/dev-teardown               # deactivate — back to your global install
-```
+For host skills, run `bin/dev-setup` to link the checkout into the local skill
+directories. Edit the corresponding `SKILL.md.tmpl`, run `bun run gen:skill-docs`,
+then invoke the skill in Claude Code. Use `bin/dev-teardown` to remove the local
+links when you finish. The [template instructions](#editing-skillmd-files)
+cover regeneration for all hosts.
 
 ## Operational self-improvement
 
@@ -35,16 +36,16 @@ No setup needed. Learnings are logged automatically. View them with `/learn`.
 
 1. **Use gstack normally** — operational learnings are captured automatically
 2. **Check your learnings:** `/learn` or `ls ~/.gstack/projects/*/learnings.jsonl`
-3. **Fork and clone gstack** (if you haven't already)
+3. **Fork and clone [gsmithers](https://github.com/smithersai/gsmithers)** (if you haven't already)
 4. **Symlink your fork into the project where you hit the bug:**
    ```bash
    # In your core project (the one where gstack annoyed you)
-   ln -sfn /path/to/your/gstack-fork .claude/skills/gstack
+   ln -sfn /path/to/your/gsmithers-fork .claude/skills/gstack
    cd .claude/skills/gstack && bun install && bun run build && ./setup
    ```
    Setup creates per-skill directories with SKILL.md symlinks inside (`qa/SKILL.md -> gstack/qa/SKILL.md`)
    and asks your prefix preference. Pass `--no-prefix` to skip the prompt and use short names.
-5. **Fix the issue** — your changes are live immediately in this project
+5. **Fix the issue.** After editing a template, run `bun run gen:skill-docs` in your fork to refresh the linked skill.
 6. **Test by actually using gstack** — do the thing that annoyed you, verify it's fixed
 7. **Open a PR from your fork**
 
@@ -55,7 +56,7 @@ project where you actually felt the pain.
 
 When you have 3+ gstack sessions open simultaneously, every question tells you which project, which branch, and what's happening. No more staring at a question thinking "wait, which window is this?" The format is consistent across all skills.
 
-## Working on gstack inside the gstack repo
+## Testing host skills in this checkout
 
 When you're editing gstack skills and want to test them by actually using gstack
 in the same repo, `bin/dev-setup` wires this up. It creates `.claude/skills/`
@@ -63,7 +64,7 @@ symlinks (gitignored) pointing back to your working tree, so Claude Code uses
 your local edits instead of the global install.
 
 ```
-gstack/                          <- your working tree
+gsmithers/                       <- your working tree
 ├── .claude/skills/              <- created by dev-setup (gitignored)
 │   ├── gstack -> ../../         <- symlink back to repo root
 │   ├── review/                  <- real directory (short name, default)
@@ -72,7 +73,8 @@ gstack/                          <- your working tree
 │   │   └── SKILL.md -> gstack/ship/SKILL.md
 │   └── ...                      <- one directory per skill
 ├── review/
-│   └── SKILL.md                 <- edit this, test with /review
+│   ├── SKILL.md.tmpl            <- edit this template
+│   └── SKILL.md                 <- generated output for /review
 ├── ship/
 │   └── SKILL.md
 ├── browse/
@@ -93,8 +95,9 @@ prefer namespaced names (`/gstack-review`, `/gstack-ship`).
 # 1. Enter dev mode
 bin/dev-setup
 
-# 2. Edit a skill
-vim review/SKILL.md
+# 2. Edit the template and regenerate the skill
+vim review/SKILL.md.tmpl
+bun run gen:skill-docs
 
 # 3. Test it in Claude Code — changes are live
 #    > /review
@@ -125,26 +128,26 @@ Bun auto-loads `.env` — no extra config. Conductor workspaces inherit `.env` f
 
 | Tier | Command | Cost | What it tests |
 |------|---------|------|---------------|
-| 1 — Static | `bun test` | Free | Command validation, snapshot flags, SKILL.md correctness, TODOS-format.md refs, observability unit tests |
-| 2 — E2E | `bun run test:e2e` | ~$3.85 | Full skill execution via `claude -p` subprocess |
-| 3 — LLM eval | `bun run test:evals` | ~$0.15 standalone | LLM-as-judge scoring of generated SKILL.md docs |
-| 2+3 | `bun run test:evals` | ~$4 combined | E2E + LLM-as-judge (runs both) |
+| 1 — Static | `bun run test` | Free | Command validation, snapshot flags, SKILL.md correctness, TODOS-format.md refs, observability unit tests |
+| 2 — E2E | `bun run test:e2e` | Paid | Full skill execution via `claude -p` subprocess |
+| 3 — LLM eval | `bun run test:evals` | Paid | LLM-as-judge scoring of generated SKILL.md docs |
+| 2+3 | `bun run test:evals` | Paid | E2E + LLM-as-judge (runs both) |
 
 ```bash
-bun test                     # Tier 1 only (runs on every commit, <5s)
+bun run test                 # Tier 1 without the paid eval suites
 bun run test:e2e             # Tier 2: E2E only (needs EVALS=1, can't run inside Claude Code)
-bun run test:evals           # Tier 2 + 3 combined (~$4/run)
+bun run test:evals           # Tier 2 + 3 combined (paid)
 ```
 
 ### Tier 1: Static validation (free)
 
-Runs automatically with `bun test`. No API keys needed.
+Runs automatically with `bun run test`. No API keys needed.
 
 - **Skill parser tests** (`test/skill-parser.test.ts`) — Extracts every `$B` command from SKILL.md bash code blocks and validates against the command registry in `browse/src/commands.ts`. Catches typos, removed commands, and invalid snapshot flags.
 - **Skill validation tests** (`test/skill-validation.test.ts`) — Validates that SKILL.md files reference only real commands and flags, and that command descriptions meet quality thresholds.
 - **Generator tests** (`test/gen-skill-docs.test.ts`) — Tests the template system: verifies placeholders resolve correctly, output includes value hints for flags (e.g. `-d <N>` not just `-d`), enriched descriptions for key commands (e.g. `is` lists valid states, `press` lists key examples).
 
-### Tier 2: E2E via `claude -p` (~$3.85/run)
+### Tier 2: E2E via `claude -p` (paid)
 
 Spawns `claude -p` as a subprocess with `--output-format stream-json --verbose`, streams NDJSON for real-time progress, and scans for browse errors. This is the closest thing to "does this skill actually work end-to-end?"
 
@@ -186,7 +189,7 @@ bun run eval:summary         # aggregate stats + per-test efficiency averages ac
 
 Artifacts are never cleaned up — they accumulate in `~/.gstack-dev/` for post-mortem debugging and trend analysis.
 
-### Tier 3: LLM-as-judge (~$0.15/run)
+### Tier 3: LLM-as-judge (paid)
 
 Uses Claude Sonnet to score generated SKILL.md docs on three dimensions:
 
@@ -291,7 +294,7 @@ See `scripts/host-config.ts` for the full `HostConfig` interface.
 
 ```bash
 # Run all static tests (includes parameterized smoke tests for all hosts)
-bun test
+bun run test
 
 # Check freshness for all hosts
 bun run gen:skill-docs --host all --dry-run
@@ -308,7 +311,7 @@ See [docs/ADDING_A_HOST.md](docs/ADDING_A_HOST.md) for the full guide. Short ver
 2. Add to `hosts/index.ts`
 3. Add `.myhost/` to `.gitignore`
 4. Run `bun run gen:skill-docs --host myhost`
-5. Run `bun test` (parameterized tests auto-cover it)
+5. Run `bun run test` (parameterized tests auto-cover it)
 
 Zero generator, setup, or tooling code changes needed.
 
@@ -418,14 +421,14 @@ When community PRs accumulate, batch them into themed waves:
 2. **Deduplicate** — if two PRs fix the same thing, pick the one that
    changes fewer lines. Close the other with a note pointing to the winner.
 3. **Collector branch** — create `pr-wave-N`, merge clean PRs, resolve
-   conflicts for dirty ones, verify with `bun test && bun run build`
+   conflicts for dirty ones, verify with `bun run test && bun run build`
 4. **Close with context** — every closed PR gets a comment explaining
    why and what (if anything) supersedes it. Contributors did real work;
    respect that with clear communication.
 5. **Ship as one PR** — single PR to main with all attributions preserved
    in merge commits. Include a summary table of what merged and what closed.
 
-See [PR #205](../../pull/205) (v0.8.3) for the first wave as an example.
+See [upstream gstack PR #205](https://github.com/garrytan/gstack/pull/205) (v0.8.3) for the first wave as an example.
 
 ## Upgrade migrations
 
@@ -473,7 +476,7 @@ Failures are logged but never block the upgrade.
 
 ### Testing migrations
 
-Migrations are tested as part of `bun test` (tier 1, free). The test suite
+Migrations are tested as part of `bun run test` (tier 1, free). The test suite
 verifies that all migration scripts in `gstack-upgrade/migrations/` are
 executable and parse without syntax errors.
 
